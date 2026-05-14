@@ -1,0 +1,20 @@
+[package]
+name = "service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+time.workspace = true
+thiserror.workspace = true
+db-core.workspace = true
+error-code.workspace = true
+repo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+base64 = "0.22"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+sha2 = "0.10"
+url = "2.5"

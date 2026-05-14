@@ -1,0 +1,397 @@
+use axum::{
+    Extension, Json,
+    body::Body,
+    extract::{Path, Request},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use futures_util::StreamExt;
+use serde_json::json;
+use service::api::openai_proxy::{OpenAiOAuthConfig, OpenAiProxyApi};
+use toolcraft_axum_kit::{IntoCommonResponse, ResponseResult, middleware::auth_mw::AuthUser};
+use validator::Validate;
+
+use crate::{
+    dto::openai_proxy::*,
+    error::{Error, from_biz_error},
+    statics::{
+        db_manager::get_admin_ctx,
+        openai_proxy::{get_openai_proxy_cfg, get_openai_proxy_client},
+    },
+};
+
+pub async fn create_authorize_url(
+    Extension(auth_user): Extension<AuthUser>,
+    Json(req): Json<CreateOpenAiAuthorizeUrlRequest>,
+) -> ResponseResult<OpenAiAuthorizeUrlResponse> {
+    req.validate().map_err(Error::from)?;
+    let api = proxy_api();
+    let resp = api
+        .create_authorize_url(
+            service::dto::openai_proxy::CreateOpenAiAuthorizeUrlRequest {
+                redirect_uri: req.redirect_uri,
+                created_by: auth_user.user_id,
+            },
+        )
+        .await
+        .map_err(from_biz_error)?;
+
+    Ok(OpenAiAuthorizeUrlResponse {
+        session_id: resp.session_id,
+        state: resp.state,
+        auth_url: resp.auth_url,
+    }
+    .into_common_response()
+    .to_json())
+}
+
+pub async fn exchange_code(
+    Extension(auth_user): Extension<AuthUser>,
+    Json(req): Json<ExchangeOpenAiCodeRequest>,
+) -> ResponseResult<OpenAiAccountResponse> {
+    req.validate().map_err(Error::from)?;
+    let api = proxy_api();
+    let resp = api
+        .exchange_code(service::dto::openai_proxy::ExchangeOpenAiCodeRequest {
+            session_id: req.session_id,
+            code: req.code,
+            state: req.state,
+            name: req.name,
+            current_user_id: auth_user.user_id,
+        })
+        .await
+        .map_err(from_biz_error)?;
+
+    Ok(map_account(resp).into_common_response().to_json())
+}
+
+pub async fn list_accounts(
+    Extension(_auth_user): Extension<AuthUser>,
+) -> ResponseResult<Vec<OpenAiAccountResponse>> {
+    let api = proxy_api();
+    let accounts = api
+        .list_accounts()
+        .await
+        .map_err(from_biz_error)?
+        .into_iter()
+        .map(map_account)
+        .collect::<Vec<_>>();
+
+    Ok(accounts.into_common_response().to_json())
+}
+
+pub async fn update_account(
+    Extension(auth_user): Extension<AuthUser>,
+    Path(id): Path<i64>,
+    Json(req): Json<UpdateOpenAiAccountRequest>,
+) -> ResponseResult<OpenAiAccountResponse> {
+    req.validate().map_err(Error::from)?;
+    let api = proxy_api();
+    let resp = api
+        .update_account(service::dto::openai_proxy::UpdateOpenAiAccountRequest {
+            id,
+            name: req.name,
+            status: req.status.map(|status| match status {
+                OpenAiAccountStatus::Enabled => {
+                    service::dto::openai_proxy::OpenAiAccountStatusUpdate::Enabled
+                }
+                OpenAiAccountStatus::Disabled => {
+                    service::dto::openai_proxy::OpenAiAccountStatusUpdate::Disabled
+                }
+                OpenAiAccountStatus::RefreshFailed => {
+                    service::dto::openai_proxy::OpenAiAccountStatusUpdate::Disabled
+                }
+            }),
+            current_user_id: auth_user.user_id,
+        })
+        .await
+        .map_err(from_biz_error)?;
+
+    Ok(map_account(resp).into_common_response().to_json())
+}
+
+pub async fn delete_account(
+    Extension(_auth_user): Extension<AuthUser>,
+    Path(id): Path<i64>,
+) -> ResponseResult<()> {
+    let api = proxy_api();
+    api.delete_account(id).await.map_err(from_biz_error)?;
+    Ok(().into_common_response().to_json())
+}
+
+pub async fn refresh_account(
+    Extension(auth_user): Extension<AuthUser>,
+    Path(id): Path<i64>,
+) -> ResponseResult<OpenAiAccountResponse> {
+    let api = proxy_api();
+    let resp = api
+        .refresh_account(service::dto::openai_proxy::RefreshOpenAiAccountRequest {
+            id,
+            current_user_id: auth_user.user_id,
+        })
+        .await
+        .map_err(from_biz_error)?;
+
+    Ok(map_account(resp).into_common_response().to_json())
+}
+
+pub async fn list_models(headers: HeaderMap) -> Response {
+    if !proxy_authorized(&headers) {
+        return openai_error(
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            "Invalid proxy token",
+        );
+    }
+
+    Json(OpenAiModelListResponse {
+        object: "list",
+        data: vec![
+            model("gpt-5.3-codex"),
+            model("gpt-5.3-codex-spark"),
+            model("gpt-5.4"),
+            model("gpt-5.4-mini"),
+            model("gpt-5.5"),
+        ],
+    })
+    .into_response()
+}
+
+pub async fn proxy_codex_responses(headers: HeaderMap, req: Request<Body>) -> Response {
+    proxy_to_upstream(headers, req, "/backend-api/codex/responses").await
+}
+
+pub async fn proxy_codex_responses_subpath(
+    Path(subpath): Path<String>,
+    headers: HeaderMap,
+    req: Request<Body>,
+) -> Response {
+    proxy_to_upstream(
+        headers,
+        req,
+        &format!("/backend-api/codex/responses/{subpath}"),
+    )
+    .await
+}
+
+pub async fn proxy_chat_completions(headers: HeaderMap, req: Request<Body>) -> Response {
+    proxy_to_platform(headers, req, "/v1/chat/completions").await
+}
+
+async fn proxy_to_upstream(headers: HeaderMap, req: Request<Body>, path: &str) -> Response {
+    let cfg = get_openai_proxy_cfg();
+    let url = format!("{}{}", cfg.upstream_base_url.trim_end_matches('/'), path);
+    proxy_request(headers, req, url).await
+}
+
+async fn proxy_to_platform(headers: HeaderMap, req: Request<Body>, path: &str) -> Response {
+    let cfg = get_openai_proxy_cfg();
+    let url = format!("{}{}", cfg.platform_base_url.trim_end_matches('/'), path);
+    proxy_request(headers, req, url).await
+}
+
+async fn proxy_request(headers: HeaderMap, req: Request<Body>, url: String) -> Response {
+    if !proxy_authorized(&headers) {
+        return openai_error(
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            "Invalid proxy token",
+        );
+    }
+
+    let api = proxy_api();
+    let account = match api.select_proxy_account().await {
+        Ok(account) => account,
+        Err(err) => {
+            return openai_error(StatusCode::SERVICE_UNAVAILABLE, "api_error", err.message());
+        }
+    };
+    let account_id = account.id;
+
+    let method = req.method().clone();
+    let body_bytes = match axum::body::to_bytes(req.into_body(), usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return openai_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                format!("Failed to read request body: {err}"),
+            );
+        }
+    };
+
+    let mut upstream_req = get_openai_proxy_client()
+        .request(method, url)
+        .bearer_auth(&account.access_token)
+        .body(body_bytes);
+    for (name, value) in filtered_upstream_headers(&headers) {
+        upstream_req = upstream_req.header(name, value);
+    }
+    if !has_codex_user_agent(&headers) {
+        upstream_req = upstream_req.header(header::USER_AGENT, "codex_cli_rs/0.125.0");
+    }
+
+    let upstream = match upstream_req.send().await {
+        Ok(resp) => resp,
+        Err(err) => {
+            return openai_error(
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                format!("OpenAI upstream request failed: {err}"),
+            );
+        }
+    };
+
+    let status = upstream.status();
+    let response_headers = upstream.headers().clone();
+    let stream = upstream
+        .bytes_stream()
+        .map(|chunk| chunk.map_err(std::io::Error::other));
+    let body = Body::from_stream(stream);
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    copy_response_headers(&response_headers, response.headers_mut());
+
+    if status.is_success() {
+        let _ = api.mark_account_used(account_id).await;
+    } else if status == StatusCode::UNAUTHORIZED {
+        let _ = api
+            .mark_account_refresh_failed(account_id, "upstream returned 401".to_owned())
+            .await;
+    }
+
+    response
+}
+
+fn proxy_api() -> OpenAiProxyApi {
+    let cfg = get_openai_proxy_cfg();
+    OpenAiProxyApi::new(
+        get_admin_ctx(),
+        OpenAiOAuthConfig {
+            authorize_url: cfg.oauth_authorize_url.clone(),
+            token_url: cfg.oauth_token_url.clone(),
+            client_id: cfg.oauth_client_id.clone(),
+            redirect_uri: cfg.oauth_redirect_uri.clone(),
+        },
+    )
+}
+
+fn proxy_authorized(headers: &HeaderMap) -> bool {
+    let expected = get_openai_proxy_cfg().access_token.as_str();
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
+}
+
+fn filtered_upstream_headers(headers: &HeaderMap) -> Vec<(HeaderName, HeaderValue)> {
+    const ALLOWED: &[&str] = &[
+        "accept",
+        "accept-language",
+        "content-type",
+        "conversation_id",
+        "openai-beta",
+        "originator",
+        "session_id",
+        "x-codex-turn-state",
+        "x-codex-turn-metadata",
+    ];
+
+    ALLOWED
+        .iter()
+        .filter_map(|name| {
+            let header_name = HeaderName::from_static(name);
+            headers
+                .get(&header_name)
+                .map(|value| (header_name, value.clone()))
+        })
+        .collect()
+}
+
+fn copy_response_headers(from: &HeaderMap, to: &mut HeaderMap) {
+    const ALLOWED: &[&str] = &[
+        "content-type",
+        "openai-processing-ms",
+        "x-request-id",
+        "x-codex-turn-state",
+        "x-codex-turn-metadata",
+    ];
+
+    for name in ALLOWED {
+        let header_name = HeaderName::from_static(name);
+        if let Some(value) = from.get(&header_name) {
+            to.insert(header_name, value.clone());
+        }
+    }
+}
+
+fn has_codex_user_agent(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|ua| ua.to_ascii_lowercase().contains("codex"))
+}
+
+fn map_account(
+    account: service::dto::openai_proxy::OpenAiAccountResponse,
+) -> OpenAiAccountResponse {
+    OpenAiAccountResponse {
+        id: account.id,
+        name: account.name,
+        status: match account.status {
+            service::dto::openai_proxy::OpenAiAccountStatus::Enabled => {
+                OpenAiAccountStatus::Enabled
+            }
+            service::dto::openai_proxy::OpenAiAccountStatus::Disabled => {
+                OpenAiAccountStatus::Disabled
+            }
+            service::dto::openai_proxy::OpenAiAccountStatus::RefreshFailed => {
+                OpenAiAccountStatus::RefreshFailed
+            }
+        },
+        email: account.email,
+        openai_subject: account.openai_subject,
+        chatgpt_account_id: account.chatgpt_account_id,
+        chatgpt_user_id: account.chatgpt_user_id,
+        organization_id: account.organization_id,
+        plan_type: account.plan_type,
+        token_expires_at: account.token_expires_at,
+        last_refresh_at: account.last_refresh_at,
+        last_refresh_error: account.last_refresh_error,
+        last_used_at: account.last_used_at,
+        request_count: account.request_count,
+        created_at: account.created_at,
+        updated_at: account.updated_at,
+    }
+}
+
+fn model(id: &'static str) -> OpenAiModelResponse {
+    OpenAiModelResponse {
+        id,
+        object: "model",
+        owned_by: "openai",
+    }
+}
+
+fn openai_error(
+    status: StatusCode,
+    error_type: &'static str,
+    message: impl Into<String>,
+) -> Response {
+    (
+        status,
+        Json(json!({ "error": { "type": error_type, "message": message.into() } })),
+    )
+        .into_response()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
+}

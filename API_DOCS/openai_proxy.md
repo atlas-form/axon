@@ -1,0 +1,161 @@
+# OpenAI Proxy API
+
+本模块提供内部自用的 OpenAI OAuth 账号管理和 Codex/OpenAI 代理能力。
+
+## 配置
+
+`backend/config/services.toml`:
+
+```toml
+[openai_proxy]
+access_token = "dev-proxy-token-change-me"
+upstream_base_url = "https://chatgpt.com"
+platform_base_url = "https://api.openai.com"
+oauth_authorize_url = "https://auth.openai.com/oauth/authorize"
+oauth_token_url = "https://auth.openai.com/oauth/token"
+oauth_client_id = "app_EMoamEEZ73f0CkXaXp7hrann"
+oauth_redirect_uri = "http://localhost:1455/auth/callback"
+request_timeout_seconds = 600
+```
+
+## 管理接口
+
+管理接口前缀：`/api/admin/openai`
+
+鉴权：需要后台 JWT。
+
+### 1. 生成 OAuth 授权 URL
+
+- 方法：`POST`
+- 路径：`/api/admin/openai/oauth/authorize-url`
+
+请求体：
+
+```json
+{
+  "redirectUri": "http://localhost:1455/auth/callback"
+}
+```
+
+响应 `data`：
+
+```json
+{
+  "sessionId": "hex-session-id",
+  "state": "hex-state",
+  "authUrl": "https://auth.openai.com/oauth/authorize?..."
+}
+```
+
+### 2. OAuth code 换账号
+
+- 方法：`POST`
+- 路径：`/api/admin/openai/oauth/exchange`
+
+请求体：
+
+```json
+{
+  "sessionId": "hex-session-id",
+  "code": "oauth-code",
+  "state": "hex-state",
+  "name": "my-openai-account"
+}
+```
+
+响应 `data` 不返回 token：
+
+```json
+{
+  "id": 1,
+  "name": "my-openai-account",
+  "status": "enabled",
+  "email": "user@example.com",
+  "chatgptAccountId": "acc_xxx",
+  "planType": "plus",
+  "tokenExpiresAt": "2026-05-14T12:00:00Z"
+}
+```
+
+### 3. 账号列表
+
+- 方法：`GET`
+- 路径：`/api/admin/openai/accounts`
+
+### 4. 更新账号
+
+- 方法：`PATCH`
+- 路径：`/api/admin/openai/accounts/{id}`
+
+请求体：
+
+```json
+{
+  "name": "new-name",
+  "status": "enabled"
+}
+```
+
+`status` 支持：`enabled`、`disabled`。
+
+### 5. 删除账号
+
+- 方法：`DELETE`
+- 路径：`/api/admin/openai/accounts/{id}`
+
+### 6. 手动刷新账号 token
+
+- 方法：`POST`
+- 路径：`/api/admin/openai/accounts/{id}/refresh`
+
+## 代理接口
+
+代理接口使用独立 token：
+
+```http
+Authorization: Bearer <openai_proxy.access_token>
+```
+
+### 1. Codex Responses
+
+- 方法：`POST`
+- 路径：`/backend-api/codex/responses`
+- 子路径：`/backend-api/codex/responses/{subpath}`
+
+转发到：
+
+- `https://chatgpt.com/backend-api/codex/responses`
+- `https://chatgpt.com/backend-api/codex/responses/{subpath}`
+
+请求体、流式响应体原样转发。
+
+### 2. Chat Completions
+
+- 方法：`POST`
+- 路径：`/v1/chat/completions`
+
+转发到：
+
+```text
+https://api.openai.com/v1/chat/completions
+```
+
+### 3. 模型列表
+
+- 方法：`GET`
+- 路径：`/v1/models`
+
+返回内置静态模型列表。
+
+## 错误响应
+
+代理接口返回 OpenAI-compatible 错误结构：
+
+```json
+{
+  "error": {
+    "type": "authentication_error",
+    "message": "Invalid proxy token"
+  }
+}
+```
