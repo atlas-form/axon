@@ -16,6 +16,8 @@ import {
   toast,
 } from "@workspace/ui-components"
 import { testOpenAiAccountApi } from "@/api"
+import type { TestOpenAiAccountImageResponse } from "@/api"
+import { TestOpenAiImagePreview } from "./test-openai-image-preview"
 import type { OpenAiAccountRow } from "../types"
 
 type TestStatus = "idle" | "testing" | "success" | "error"
@@ -26,6 +28,9 @@ const TEST_MODELS = [
   "gpt-5.3-codex",
   "gpt-5.3-codex-spark",
   "gpt-5.5",
+  "gpt-image-1",
+  "gpt-image-1.5",
+  "gpt-image-2",
 ]
 
 export interface TestOpenAiAccountDialogProps {
@@ -46,12 +51,14 @@ export function TestOpenAiAccountDialog({
   const [prompt, setPrompt] = useState("hi")
   const [status, setStatus] = useState<TestStatus>("idle")
   const [lines, setLines] = useState<string[]>([])
+  const [images, setImages] = useState<TestOpenAiAccountImageResponse[]>([])
 
   const modelOptions = useMemo(
     () => TEST_MODELS.map((item) => ({ label: item, value: item })),
     []
   )
   const isTesting = status === "testing"
+  const isImageModel = model.toLowerCase().startsWith("gpt-image-")
 
   const appendLine = (line: string) => {
     setLines((current) => [...current, line])
@@ -60,6 +67,7 @@ export function TestOpenAiAccountDialog({
   const startTest = async () => {
     if (!account) return
     setStatus("testing")
+    setImages([])
     setLines([
       t("admin.accounts.openAiAccounts.test.output.start", { model }),
       t("admin.accounts.openAiAccounts.test.output.request"),
@@ -74,6 +82,14 @@ export function TestOpenAiAccountDialog({
         })
       )
       appendLine(result.output || t("admin.accounts.openAiAccounts.test.empty"))
+      if (result.images.length > 0) {
+        setImages(result.images)
+        appendLine(
+          t("admin.accounts.openAiAccounts.test.output.images", {
+            count: result.images.length,
+          })
+        )
+      }
       setStatus("success")
       await onTested()
       toast.success(t("admin.accounts.openAiAccounts.test.success"))
@@ -130,7 +146,17 @@ export function TestOpenAiAccountDialog({
               </label>
               <Select
                 value={model}
-                onValueChange={setModel}
+                onValueChange={(nextModel) => {
+                  setModel(nextModel)
+                  if (
+                    nextModel.toLowerCase().startsWith("gpt-image-") &&
+                    prompt.trim() === "hi"
+                  ) {
+                    setPrompt(
+                      t("admin.accounts.openAiAccounts.test.imagePromptDefault")
+                    )
+                  }
+                }}
                 list={modelOptions}
                 disabled={isTesting}
               />
@@ -145,7 +171,9 @@ export function TestOpenAiAccountDialog({
                 rows={3}
                 disabled={isTesting}
                 placeholder={t(
-                  "admin.accounts.openAiAccounts.test.promptPlaceholder"
+                  isImageModel
+                    ? "admin.accounts.openAiAccounts.test.imagePromptPlaceholder"
+                    : "admin.accounts.openAiAccounts.test.promptPlaceholder"
                 )}
               />
             </div>
@@ -183,6 +211,8 @@ export function TestOpenAiAccountDialog({
               </div>
             ) : null}
           </div>
+
+          <TestOpenAiImagePreview images={images} />
         </div>
 
         <DialogFooter>

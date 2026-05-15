@@ -76,6 +76,7 @@ export {
   type RolePermissionTreeNode,
   type RoleResponse,
   type SortOrder,
+  type TestOpenAiAccountImageResponse,
   type TestOpenAiAccountRequest,
   type TestOpenAiAccountResponse,
   type UpdateAdminUserRequest,

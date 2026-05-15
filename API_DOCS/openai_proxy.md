@@ -126,6 +126,7 @@ request_timeout_seconds = 600
 
 - 后端读取指定账号，必要时先刷新 OAuth token。
 - 使用账号 access token 调用 `openai_proxy.upstream_base_url` 下的 `/backend-api/codex/responses`。
+- 当 `model` 为 `gpt-image-*` 时，后端按 sub2api 的 OAuth 图片路径构造 Codex `image_generation` tool 请求，并返回可预览的 data URL 图片。
 - 请求成功时更新账号最近使用时间和请求数。
 - 上游返回 401 时标记账号为刷新失败。
 
@@ -136,8 +137,27 @@ request_timeout_seconds = 600
   "success": true,
   "model": "gpt-5.4",
   "output": "Hello!",
+  "images": [],
   "statusCode": 200,
   "latencyMs": 1234
+}
+```
+
+图片模型响应示例：
+
+```json
+{
+  "success": true,
+  "model": "gpt-image-2",
+  "output": "revised prompt",
+  "images": [
+    {
+      "url": "data:image/png;base64,...",
+      "mimeType": "image/png"
+    }
+  ],
+  "statusCode": 200,
+  "latencyMs": 12000
 }
 ```
 
@@ -179,6 +199,8 @@ https://api.openai.com/v1/chat/completions
 - 路径：`/v1/models`
 
 返回内置静态模型列表。
+
+包含文本和图片测试模型，例如 `gpt-5.4`、`gpt-5.3-codex`、`gpt-image-1`、`gpt-image-1.5`、`gpt-image-2`。
 
 ## 错误响应
 

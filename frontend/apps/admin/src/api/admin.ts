@@ -84,8 +84,14 @@ export interface TestOpenAiAccountResponse {
   success: boolean
   model: string
   output: string
+  images: TestOpenAiAccountImageResponse[]
   statusCode: number
   latencyMs: number
+}
+
+export interface TestOpenAiAccountImageResponse {
+  url: string
+  mimeType: string
 }
 
 export interface PaginatedResponse<T> {

@@ -152,25 +152,24 @@ pub async fn test_account(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or("hi");
+        .unwrap_or_else(|| {
+            if is_openai_image_model(&model) {
+                "Generate a simple blue paper plane icon on a clean white background."
+            } else {
+                "hi"
+            }
+        });
     let cfg = get_openai_proxy_cfg();
     let url = format!(
         "{}/backend-api/codex/responses",
         cfg.upstream_base_url.trim_end_matches('/')
     );
-    let payload = json!({
-        "model": model,
-        "input": [{
-            "role": "user",
-            "content": [{
-                "type": "input_text",
-                "text": prompt
-            }]
-        }],
-        "instructions": "You are a concise assistant. Reply with a short confirmation.",
-        "store": false,
-        "stream": true
-    });
+    let is_image_test = is_openai_image_model(&model);
+    let payload = if is_image_test {
+        build_openai_image_test_payload(&model, prompt)
+    } else {
+        build_openai_text_test_payload(&model, prompt)
+    };
 
     let started = Instant::now();
     let mut upstream_req = get_openai_proxy_client()
@@ -179,9 +178,16 @@ pub async fn test_account(
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "text/event-stream")
         .header(header::USER_AGENT, "codex_cli_rs/0.125.0")
-        .header("originator", "codex_cli_rs")
-        .header("version", "0.125.0")
         .json(&payload);
+    if is_image_test {
+        upstream_req = upstream_req
+            .header("OpenAI-Beta", "responses=experimental")
+            .header("originator", "opencode");
+    } else {
+        upstream_req = upstream_req
+            .header("originator", "codex_cli_rs")
+            .header("version", "0.125.0");
+    }
     if let Some(chatgpt_account_id) = account.chatgpt_account_id.as_deref() {
         if !chatgpt_account_id.is_empty() {
             upstream_req = upstream_req.header("chatgpt-account-id", chatgpt_account_id);
@@ -202,10 +208,23 @@ pub async fn test_account(
 
     if status.is_success() {
         let _ = api.mark_account_used(account_id).await;
+        let images = if is_image_test {
+            extract_openai_response_images(&body)
+        } else {
+            Vec::new()
+        };
+        let output = if is_image_test {
+            extract_openai_image_revised_prompt(&body)
+                .or_else(|| Some(format!("received {} image(s)", images.len())))
+                .unwrap_or_else(|| body.clone())
+        } else {
+            extract_openai_response_text(&body).unwrap_or_else(|| body.clone())
+        };
         Ok(TestOpenAiAccountResponse {
             success: true,
             model,
-            output: extract_openai_response_text(&body).unwrap_or(body),
+            output,
+            images,
             status_code,
             latency_ms,
         }
@@ -219,6 +238,57 @@ pub async fn test_account(
         }
         Err(Error::Custom(format!("OpenAI upstream returned {status_code}: {body}")).into())
     }
+}
+
+fn is_openai_image_model(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().starts_with("gpt-image-")
+}
+
+fn build_openai_text_test_payload(model: &str, prompt: &str) -> serde_json::Value {
+    json!({
+        "model": model,
+        "input": [{
+            "role": "user",
+            "content": [{
+                "type": "input_text",
+                "text": prompt
+            }]
+        }],
+        "instructions": "You are a concise assistant. Reply with a short confirmation.",
+        "store": false,
+        "stream": true
+    })
+}
+
+fn build_openai_image_test_payload(tool_model: &str, prompt: &str) -> serde_json::Value {
+    json!({
+        "instructions": "",
+        "stream": true,
+        "reasoning": {
+            "effort": "medium",
+            "summary": "auto"
+        },
+        "parallel_tool_calls": true,
+        "include": ["reasoning.encrypted_content"],
+        "model": "gpt-5.4-mini",
+        "store": false,
+        "tool_choice": {
+            "type": "image_generation"
+        },
+        "input": [{
+            "type": "message",
+            "role": "user",
+            "content": [{
+                "type": "input_text",
+                "text": prompt
+            }]
+        }],
+        "tools": [{
+            "type": "image_generation",
+            "action": "generate",
+            "model": tool_model
+        }]
+    })
 }
 
 pub async fn list_models(headers: HeaderMap) -> Response {
@@ -238,6 +308,9 @@ pub async fn list_models(headers: HeaderMap) -> Response {
             model("gpt-5.4"),
             model("gpt-5.4-mini"),
             model("gpt-5.5"),
+            model("gpt-image-1"),
+            model("gpt-image-1.5"),
+            model("gpt-image-2"),
         ],
     })
     .into_response()
@@ -447,6 +520,98 @@ fn extract_openai_response_text(body: &str) -> Option<String> {
 
 fn extract_openai_sse_text(body: &str) -> Option<String> {
     let mut text = String::new();
+    for_openai_sse_values(body, |value| {
+        match value.get("type").and_then(|value| value.as_str()) {
+            Some("response.output_text.delta") => {
+                if let Some(delta) = value.get("delta").and_then(|value| value.as_str()) {
+                    text.push_str(delta);
+                }
+            }
+            _ => {
+                if let Some(delta) = value.get("delta").and_then(|value| value.as_str()) {
+                    text.push_str(delta);
+                } else if let Some(item_text) = value.get("text").and_then(|value| value.as_str()) {
+                    text.push_str(item_text);
+                }
+            }
+        }
+    });
+
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn extract_openai_response_images(body: &str) -> Vec<TestOpenAiAccountImageResponse> {
+    let mut images = Vec::new();
+    for_openai_sse_values(body, |value| {
+        if value.get("type").and_then(|value| value.as_str()) == Some("response.output_item.done") {
+            if let Some(item) = value.get("item") {
+                collect_openai_image_item(item, &mut images);
+            }
+        }
+        if value.get("type").and_then(|value| value.as_str()) == Some("response.completed") {
+            if let Some(output) = value
+                .get("response")
+                .and_then(|value| value.get("output"))
+                .and_then(|value| value.as_array())
+            {
+                for item in output {
+                    collect_openai_image_item(item, &mut images);
+                }
+            }
+        }
+    });
+    images
+}
+
+fn collect_openai_image_item(
+    item: &serde_json::Value,
+    images: &mut Vec<TestOpenAiAccountImageResponse>,
+) {
+    if item.get("type").and_then(|value| value.as_str()) != Some("image_generation_call") {
+        return;
+    }
+    let Some(result) = item.get("result").and_then(|value| value.as_str()) else {
+        return;
+    };
+    if result.trim().is_empty() {
+        return;
+    }
+    let output_format = item
+        .get("output_format")
+        .and_then(|value| value.as_str())
+        .unwrap_or("png");
+    let mime_type = openai_image_mime_type(output_format);
+    let url = format!("data:{mime_type};base64,{result}");
+    if !images.iter().any(|image| image.url == url) {
+        images.push(TestOpenAiAccountImageResponse { url, mime_type });
+    }
+}
+
+fn extract_openai_image_revised_prompt(body: &str) -> Option<String> {
+    let mut prompt = None;
+    for_openai_sse_values(body, |value| {
+        let candidates = [
+            value.get("item"),
+            value
+                .get("response")
+                .and_then(|value| value.get("output"))
+                .and_then(|value| value.as_array())
+                .and_then(|items| items.first()),
+        ];
+        for item in candidates.into_iter().flatten() {
+            if item.get("type").and_then(|value| value.as_str()) == Some("image_generation_call") {
+                if let Some(value) = item.get("revised_prompt").and_then(|value| value.as_str()) {
+                    if !value.trim().is_empty() {
+                        prompt = Some(value.to_owned());
+                    }
+                }
+            }
+        }
+    });
+    prompt
+}
+
+fn for_openai_sse_values(body: &str, mut f: impl FnMut(&serde_json::Value)) {
     for line in body.lines().map(str::trim) {
         let Some(data) = line.strip_prefix("data:") else {
             continue;
@@ -455,19 +620,18 @@ fn extract_openai_sse_text(body: &str) -> Option<String> {
         if data.is_empty() || data == "[DONE]" {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
-            continue;
-        };
-        if let Some(delta) = value.get("delta").and_then(|value| value.as_str()) {
-            text.push_str(delta);
-            continue;
-        }
-        if let Some(item_text) = value.get("text").and_then(|value| value.as_str()) {
-            text.push_str(item_text);
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(data) {
+            f(&value);
         }
     }
+}
 
-    if text.is_empty() { None } else { Some(text) }
+fn openai_image_mime_type(output_format: &str) -> String {
+    match output_format.trim().to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg".to_owned(),
+        "webp" => "image/webp".to_owned(),
+        _ => "image/png".to_owned(),
+    }
 }
 
 fn map_account(

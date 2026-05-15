@@ -87,8 +87,16 @@ pub struct TestOpenAiAccountResponse {
     pub success: bool,
     pub model: String,
     pub output: String,
+    pub images: Vec<TestOpenAiAccountImageResponse>,
     pub status_code: u16,
     pub latency_ms: u128,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestOpenAiAccountImageResponse {
+    pub url: String,
+    pub mime_type: String,
 }
 
 #[derive(Debug, Serialize)]
