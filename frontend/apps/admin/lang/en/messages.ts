@@ -485,6 +485,9 @@ const messages = {
               label: "Refresh Token",
               success: "Token refreshed",
             },
+            test: {
+              label: "Test Connection",
+            },
             toggle: {
               enable: "Enable",
               disable: "Disable",
@@ -511,13 +514,15 @@ const messages = {
           openDescription:
             "Open the authorization URL in a new tab, sign in to OpenAI, and grant access.",
           openWarning:
-            "After authorization, copy the code and state from the localhost callback URL in the browser address bar.",
+            "After authorization, copy the full localhost callback URL or the code value from the address bar.",
           exchangeDescription:
-            "After authorization, paste the code and state from the callback URL below.",
+            "After authorization, paste the full callback URL or only the code parameter value.",
+          callbackInputHint:
+            "Paste the full callback URL or only the code value. The system will detect it automatically.",
           steps: {
             generate: "Generate the Full Authorization URL",
             open: "Open in Browser and Authorize",
-            exchange: "Enter Callback Code and State",
+            exchange: "Enter Authorization URL or Code",
           },
           fields: {
             name: {
@@ -536,6 +541,11 @@ const messages = {
             code: {
               label: "Callback Code",
               placeholder: "Paste the code from the authorization callback",
+            },
+            callbackInput: {
+              label: "Authorization URL or Code",
+              placeholder:
+                "Option 1: paste the full callback URL\nOption 2: paste only the code value",
             },
             returnState: {
               label: "Callback State",
@@ -558,6 +568,28 @@ const messages = {
           namePlaceholder: "Enter account name",
           errors: {
             nameRequired: "Enter an account name.",
+          },
+        },
+        test: {
+          title: "Test Account Connection",
+          description: "Send one real Codex request to OpenAI with this account.",
+          model: "Test Model",
+          prompt: "Test Prompt",
+          promptPlaceholder: "Enter the test prompt to send to OpenAI",
+          ready: "Ready to test",
+          testing: "Requesting OpenAI",
+          completed: "Test completed",
+          failed: "Test failed",
+          close: "Close",
+          start: "Start Test",
+          retry: "Retry",
+          success: "OpenAI test request sent",
+          error: "OpenAI test request failed",
+          empty: "OpenAI returned an empty response.",
+          output: {
+            start: "Testing model {{model}}",
+            request: "Sending request to OpenAI...",
+            status: "OpenAI returned HTTP {{statusCode}} in {{latencyMs}}ms",
           },
         },
       },

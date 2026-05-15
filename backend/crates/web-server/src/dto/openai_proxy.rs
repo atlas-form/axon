@@ -38,6 +38,15 @@ pub struct UpdateOpenAiAccountRequest {
     pub status: Option<OpenAiAccountStatus>,
 }
 
+#[derive(Debug, Deserialize, Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct TestOpenAiAccountRequest {
+    #[validate(length(min = 1, max = 128))]
+    pub model: String,
+    #[validate(length(min = 1, max = 2000))]
+    pub prompt: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenAiAuthorizeUrlResponse {
@@ -70,6 +79,16 @@ pub struct OpenAiAccountResponse {
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestOpenAiAccountResponse {
+    pub success: bool,
+    pub model: String,
+    pub output: String,
+    pub status_code: u16,
+    pub latency_ms: u128,
 }
 
 #[derive(Debug, Serialize)]

@@ -75,6 +75,19 @@ export interface UpdateOpenAiAccountRequest {
   status?: OpenAiAccountStatus
 }
 
+export interface TestOpenAiAccountRequest {
+  model: string
+  prompt?: string
+}
+
+export interface TestOpenAiAccountResponse {
+  success: boolean
+  model: string
+  output: string
+  statusCode: number
+  latencyMs: number
+}
+
 export interface PaginatedResponse<T> {
   items: T[]
   page: number
@@ -309,6 +322,19 @@ export const refreshOpenAiAccountApi = async (
     url: `/api/admin/openai/accounts/${encodeURIComponent(
       String(accountId)
     )}/refresh`,
+  })
+}
+
+export const testOpenAiAccountApi = async (
+  accountId: number,
+  body: TestOpenAiAccountRequest
+): Promise<TestOpenAiAccountResponse> => {
+  return request<TestOpenAiAccountRequest, TestOpenAiAccountResponse>({
+    method: "POST",
+    url: `/api/admin/openai/accounts/${encodeURIComponent(
+      String(accountId)
+    )}/test`,
+    body,
   })
 }
 

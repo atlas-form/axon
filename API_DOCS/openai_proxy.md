@@ -108,6 +108,39 @@ request_timeout_seconds = 600
 - 方法：`POST`
 - 路径：`/api/admin/openai/accounts/{id}/refresh`
 
+### 7. 测试账号连接
+
+- 方法：`POST`
+- 路径：`/api/admin/openai/accounts/{id}/test`
+
+请求体：
+
+```json
+{
+  "model": "gpt-5.4",
+  "prompt": "hi"
+}
+```
+
+行为：
+
+- 后端读取指定账号，必要时先刷新 OAuth token。
+- 使用账号 access token 调用 `openai_proxy.upstream_base_url` 下的 `/backend-api/codex/responses`。
+- 请求成功时更新账号最近使用时间和请求数。
+- 上游返回 401 时标记账号为刷新失败。
+
+响应 `data`：
+
+```json
+{
+  "success": true,
+  "model": "gpt-5.4",
+  "output": "Hello!",
+  "statusCode": 200,
+  "latencyMs": 1234
+}
+```
+
 ## 代理接口
 
 代理接口使用独立 token：

@@ -23,10 +23,14 @@ export function useOpenAiAccountsTable(
     signal: AbortSignal
     sort: DataTableSortState | null
   }) => Promise<DataTableFetchResult<OpenAiAccountRow>>,
-  invalidateOpenAiAccounts: () => Promise<unknown>
+  invalidateOpenAiAccounts: () => Promise<unknown>,
+  onTestAccount: (row: OpenAiAccountRow) => void
 ) {
   const { t } = useTranslation()
-  const rowActions = useOpenAiAccountRowActions(invalidateOpenAiAccounts)
+  const rowActions = useOpenAiAccountRowActions(
+    invalidateOpenAiAccounts,
+    onTestAccount
+  )
 
   return {
     columns: buildOpenAiAccountColumns(t),

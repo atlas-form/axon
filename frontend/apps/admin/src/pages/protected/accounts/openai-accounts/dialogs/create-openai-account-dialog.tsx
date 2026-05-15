@@ -19,7 +19,6 @@ export function useCreateOpenAiAccountInsertAction(
   const [authorization, setAuthorization] =
     useState<OpenAiAuthorizeUrlResponse | null>(null)
   const [code, setCode] = useState("")
-  const [state, setState] = useState("")
   const [generating, setGenerating] = useState(false)
   const generateAuthorization = useCallback(async () => {
     setGenerating(true)
@@ -29,7 +28,6 @@ export function useCreateOpenAiAccountInsertAction(
       })
 
       setAuthorization(result)
-      setState(result.state)
     } finally {
       setGenerating(false)
     }
@@ -53,7 +51,6 @@ export function useCreateOpenAiAccountInsertAction(
           code,
           generating,
           name,
-          state,
           t,
           onCodeChange: setCode,
           onCopyAuthorizationUrl: () =>
@@ -64,7 +61,6 @@ export function useCreateOpenAiAccountInsertAction(
           onGenerateAuthorization: () => void generateAuthorization(),
           onNameChange: setName,
           onOpenAuthorizationUrl: () => window.open(authorizationUrl, "_blank"),
-          onStateChange: setState,
         }),
       onConfirm: async () => {
         if (!authorization) {
@@ -73,15 +69,14 @@ export function useCreateOpenAiAccountInsertAction(
           )
         }
 
-        const trimmedCode = code.trim()
-        const trimmedState = state.trim()
+        const parsedCallback = parseCallbackInput(code, authorization.state)
 
-        if (!trimmedCode) {
+        if (!parsedCallback.code) {
           throw new Error(
             t("admin.accounts.openAiAccounts.create.errors.codeRequired")
           )
         }
-        if (!trimmedState) {
+        if (!parsedCallback.state) {
           throw new Error(
             t("admin.accounts.openAiAccounts.create.errors.stateRequired")
           )
@@ -89,15 +84,14 @@ export function useCreateOpenAiAccountInsertAction(
 
         await exchangeOpenAiOAuthApi({
           sessionId: authorization.sessionId,
-          code: trimmedCode,
-          state: trimmedState,
+          code: parsedCallback.code,
+          state: parsedCallback.state,
           name: name.trim() || null,
         })
 
         setName("")
         setAuthorization(null)
         setCode("")
-        setState("")
         await invalidateOpenAiAccounts()
         toast.success(t("admin.accounts.openAiAccounts.create.success"))
       },
@@ -109,9 +103,48 @@ export function useCreateOpenAiAccountInsertAction(
     generateAuthorization,
     invalidateOpenAiAccounts,
     name,
-    state,
     t,
   ])
+}
+
+function parseCallbackInput(input: string, fallbackState: string) {
+  const trimmed = input.trim()
+
+  if (!trimmed) {
+    return {
+      code: "",
+      state: "",
+    }
+  }
+
+  if (trimmed.includes("?") || trimmed.includes("&")) {
+    const params = parseCallbackParams(trimmed)
+    const code = params.get("code")?.trim() ?? ""
+    const state = params.get("state")?.trim() || fallbackState
+
+    if (code) {
+      return {
+        code,
+        state,
+      }
+    }
+  }
+
+  return {
+    code: trimmed,
+    state: fallbackState,
+  }
+}
+
+function parseCallbackParams(input: string) {
+  try {
+    return new URL(input).searchParams
+  } catch {
+    const query = input.includes("?")
+      ? input.slice(input.indexOf("?") + 1)
+      : input
+    return new URLSearchParams(query)
+  }
 }
 
 function ensureStateInUrl(authUrl: string, state: string) {

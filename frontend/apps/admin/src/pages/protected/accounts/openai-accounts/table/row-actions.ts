@@ -14,7 +14,8 @@ import {
 import type { OpenAiAccountRow } from "../types"
 
 export function useOpenAiAccountRowActions(
-  invalidateOpenAiAccounts: () => Promise<unknown>
+  invalidateOpenAiAccounts: () => Promise<unknown>,
+  onTestAccount: (row: OpenAiAccountRow) => void
 ): DataTableRowActionsConfig<OpenAiAccountRow> {
   const { t } = useTranslation()
   const editDialogHandlesRef = useRef(
@@ -94,6 +95,11 @@ export function useOpenAiAccountRowActions(
       },
       moreItems: [
         {
+          key: "test-connection",
+          label: t("admin.accounts.openAiAccounts.table.actions.test.label"),
+          onClick: (row) => onTestAccount(row),
+        },
+        {
           key: "refresh-token",
           label: t("admin.accounts.openAiAccounts.table.actions.refresh.label"),
           onClick: async (row) => {
@@ -130,5 +136,5 @@ export function useOpenAiAccountRowActions(
         },
       ],
     }
-  }, [invalidateOpenAiAccounts, t])
+  }, [invalidateOpenAiAccounts, onTestAccount, t])
 }

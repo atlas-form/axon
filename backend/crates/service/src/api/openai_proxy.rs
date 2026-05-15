@@ -252,6 +252,15 @@ impl OpenAiProxyApi {
         self.ensure_fresh_account(account).await
     }
 
+    pub async fn get_fresh_account(&self, id: i64) -> BizResult<OpenAiAccount> {
+        let account = self
+            .account_svc
+            .get_by_id(id)
+            .await?
+            .ok_or_else(|| biz("openai account not found"))?;
+        self.ensure_fresh_account(account).await
+    }
+
     pub async fn mark_account_used(&self, id: i64) -> BizResult<()> {
         self.account_svc
             .mark_used(id, OffsetDateTime::now_utc())

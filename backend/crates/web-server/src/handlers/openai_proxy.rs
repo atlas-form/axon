@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use axum::{
     Extension, Json,
     body::Body,
@@ -133,6 +135,90 @@ pub async fn refresh_account(
         .map_err(from_biz_error)?;
 
     Ok(map_account(resp).into_common_response().to_json())
+}
+
+pub async fn test_account(
+    Extension(_auth_user): Extension<AuthUser>,
+    Path(id): Path<i64>,
+    Json(req): Json<TestOpenAiAccountRequest>,
+) -> ResponseResult<TestOpenAiAccountResponse> {
+    req.validate().map_err(Error::from)?;
+    let api = proxy_api();
+    let account = api.get_fresh_account(id).await.map_err(from_biz_error)?;
+    let account_id = account.id;
+    let model = req.model.trim().to_owned();
+    let prompt = req
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("hi");
+    let cfg = get_openai_proxy_cfg();
+    let url = format!(
+        "{}/backend-api/codex/responses",
+        cfg.upstream_base_url.trim_end_matches('/')
+    );
+    let payload = json!({
+        "model": model,
+        "input": [{
+            "role": "user",
+            "content": [{
+                "type": "input_text",
+                "text": prompt
+            }]
+        }],
+        "instructions": "You are a concise assistant. Reply with a short confirmation.",
+        "store": false,
+        "stream": true
+    });
+
+    let started = Instant::now();
+    let mut upstream_req = get_openai_proxy_client()
+        .post(url)
+        .bearer_auth(&account.access_token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "text/event-stream")
+        .header(header::USER_AGENT, "codex_cli_rs/0.125.0")
+        .header("originator", "codex_cli_rs")
+        .header("version", "0.125.0")
+        .json(&payload);
+    if let Some(chatgpt_account_id) = account.chatgpt_account_id.as_deref() {
+        if !chatgpt_account_id.is_empty() {
+            upstream_req = upstream_req.header("chatgpt-account-id", chatgpt_account_id);
+        }
+    }
+
+    let upstream = upstream_req
+        .send()
+        .await
+        .map_err(|err| Error::Custom(format!("OpenAI upstream request failed: {err}")))?;
+    let status = upstream.status();
+    let status_code = status.as_u16();
+    let body = upstream
+        .text()
+        .await
+        .map_err(|err| Error::Custom(format!("OpenAI upstream response read failed: {err}")))?;
+    let latency_ms = started.elapsed().as_millis();
+
+    if status.is_success() {
+        let _ = api.mark_account_used(account_id).await;
+        Ok(TestOpenAiAccountResponse {
+            success: true,
+            model,
+            output: extract_openai_response_text(&body).unwrap_or(body),
+            status_code,
+            latency_ms,
+        }
+        .into_common_response()
+        .to_json())
+    } else {
+        if status == StatusCode::UNAUTHORIZED {
+            let _ = api
+                .mark_account_refresh_failed(account_id, "upstream returned 401".to_owned())
+                .await;
+        }
+        Err(Error::Custom(format!("OpenAI upstream returned {status_code}: {body}")).into())
+    }
 }
 
 pub async fn list_models(headers: HeaderMap) -> Response {
@@ -331,6 +417,57 @@ fn has_codex_user_agent(headers: &HeaderMap) -> bool {
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|ua| ua.to_ascii_lowercase().contains("codex"))
+}
+
+fn extract_openai_response_text(body: &str) -> Option<String> {
+    if let Some(text) = extract_openai_sse_text(body) {
+        return Some(text);
+    }
+
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if let Some(text) = value.get("output_text").and_then(|value| value.as_str()) {
+        return Some(text.to_owned());
+    }
+
+    let output = value.get("output")?.as_array()?;
+    let mut text = String::new();
+    for item in output {
+        let Some(content) = item.get("content").and_then(|value| value.as_array()) else {
+            continue;
+        };
+        for part in content {
+            if let Some(part_text) = part.get("text").and_then(|value| value.as_str()) {
+                text.push_str(part_text);
+            }
+        }
+    }
+
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn extract_openai_sse_text(body: &str) -> Option<String> {
+    let mut text = String::new();
+    for line in body.lines().map(str::trim) {
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+            continue;
+        };
+        if let Some(delta) = value.get("delta").and_then(|value| value.as_str()) {
+            text.push_str(delta);
+            continue;
+        }
+        if let Some(item_text) = value.get("text").and_then(|value| value.as_str()) {
+            text.push_str(item_text);
+        }
+    }
+
+    if text.is_empty() { None } else { Some(text) }
 }
 
 fn map_account(

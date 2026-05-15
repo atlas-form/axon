@@ -1,13 +1,23 @@
+import { useCallback, useState } from "react"
 import { DataTable, MetricCards } from "@workspace/app-kit"
 import { useOpenAiAccountsData } from "./openai-accounts-data"
 import { useCreateOpenAiAccountInsertAction } from "./dialogs/create-openai-account-dialog"
+import { TestOpenAiAccountDialog } from "./dialogs/test-openai-account-dialog"
 import { useOpenAiAccountsTable } from "./table"
 import type { OpenAiAccountRow, OpenAiAccountTableQuery } from "./types"
 
 export default function OpenAiAccountsPage() {
+  const [testAccount, setTestAccount] = useState<OpenAiAccountRow | null>(null)
   const { metricCards, fetchData, invalidateOpenAiAccounts } =
     useOpenAiAccountsData()
-  const table = useOpenAiAccountsTable(fetchData, invalidateOpenAiAccounts)
+  const handleTestAccount = useCallback((row: OpenAiAccountRow) => {
+    setTestAccount(row)
+  }, [])
+  const table = useOpenAiAccountsTable(
+    fetchData,
+    invalidateOpenAiAccounts,
+    handleTestAccount
+  )
   const insertAction = useCreateOpenAiAccountInsertAction(
     invalidateOpenAiAccounts
   )
@@ -35,6 +45,15 @@ export default function OpenAiAccountsPage() {
           fillWidth={table.fillWidth}
         />
       </div>
+
+      <TestOpenAiAccountDialog
+        account={testAccount}
+        open={testAccount !== null}
+        onOpenChange={(open) => {
+          if (!open) setTestAccount(null)
+        }}
+        onTested={invalidateOpenAiAccounts}
+      />
     </div>
   )
 }

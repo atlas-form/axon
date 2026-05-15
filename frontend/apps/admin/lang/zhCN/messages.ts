@@ -478,6 +478,9 @@ const messages = {
               label: "刷新 Token",
               success: "Token 已刷新",
             },
+            test: {
+              label: "测试连接",
+            },
             toggle: {
               enable: "启用",
               disable: "停用",
@@ -504,13 +507,15 @@ const messages = {
           openDescription:
             "在新标签页中打开授权链接，登录 OpenAI 账号并完成授权。",
           openWarning:
-            "授权完成后，浏览器地址栏变为 localhost 回调地址时，复制其中的 code 和 state。",
+            "授权完成后，浏览器地址栏变为 localhost 回调地址时，复制完整地址或其中的 code。",
           exchangeDescription:
-            "授权完成后，将回调地址里的 code 和 state 填入下方。",
+            "授权完成后，粘贴完整回调链接或只粘贴 code 参数值。",
+          callbackInputHint:
+            "可以直接复制完整链接，也可以只复制 code 参数值，系统会自动识别。",
           steps: {
             generate: "生成完整授权链接",
             open: "在浏览器中打开并完成授权",
-            exchange: "输入回调 Code 和 State",
+            exchange: "输入授权链接或 Code",
           },
           fields: {
             name: {
@@ -529,6 +534,10 @@ const messages = {
             code: {
               label: "回调 Code",
               placeholder: "粘贴授权回调中的 code",
+            },
+            callbackInput: {
+              label: "授权链接或 Code",
+              placeholder: "方式1：粘贴完整回调链接\n方式2：仅粘贴 code 参数值",
             },
             returnState: {
               label: "回调 State",
@@ -551,6 +560,28 @@ const messages = {
           namePlaceholder: "输入账号名称",
           errors: {
             nameRequired: "请输入账号名称。",
+          },
+        },
+        test: {
+          title: "测试账号连接",
+          description: "使用当前账号向 OpenAI 发送一次真实 Codex 请求。",
+          model: "测试模型",
+          prompt: "测试内容",
+          promptPlaceholder: "输入要发送给 OpenAI 的测试内容",
+          ready: "准备测试",
+          testing: "正在请求 OpenAI",
+          completed: "测试完成",
+          failed: "测试失败",
+          close: "关闭",
+          start: "开始测试",
+          retry: "重新测试",
+          success: "OpenAI 测试发送成功",
+          error: "OpenAI 测试发送失败",
+          empty: "OpenAI 返回为空。",
+          output: {
+            start: "开始测试模型 {{model}}",
+            request: "正在发送请求到 OpenAI...",
+            status: "OpenAI 返回 HTTP {{statusCode}}，耗时 {{latencyMs}}ms",
           },
         },
       },

@@ -11,14 +11,12 @@ export interface OpenAiOAuthFlowContentProps {
   code: string
   generating: boolean
   name: string
-  state: string
   t: TFunction
   onCodeChange: (value: string) => void
   onCopyAuthorizationUrl: () => void
   onGenerateAuthorization: () => void
   onNameChange: (value: string) => void
   onOpenAuthorizationUrl: () => void
-  onStateChange: (value: string) => void
 }
 
 export function renderOpenAiOAuthFlowContent({
@@ -27,14 +25,12 @@ export function renderOpenAiOAuthFlowContent({
   code,
   generating,
   name,
-  state,
   t,
   onCodeChange,
   onCopyAuthorizationUrl,
   onGenerateAuthorization,
   onNameChange,
   onOpenAuthorizationUrl,
-  onStateChange,
 }: OpenAiOAuthFlowContentProps) {
   return (
     <div className="grid max-h-[72vh] min-w-0 gap-4 overflow-y-auto py-2 pr-1">
@@ -151,29 +147,21 @@ export function renderOpenAiOAuthFlowContent({
 
               <div className="grid gap-2">
                 <span className="text-sm font-medium">
-                  {t("admin.accounts.openAiAccounts.create.fields.code.label")}
+                  {t(
+                    "admin.accounts.openAiAccounts.create.fields.callbackInput.label"
+                  )}
                 </span>
                 <Textarea
                   value={code}
                   onValueChange={onCodeChange}
                   placeholder={t(
-                    "admin.accounts.openAiAccounts.create.fields.code.placeholder"
+                    "admin.accounts.openAiAccounts.create.fields.callbackInput.placeholder"
                   )}
                   rows={3}
                 />
-              </div>
-
-              <div className="grid gap-2">
-                <span className="text-sm font-medium">
-                  {t(
-                    "admin.accounts.openAiAccounts.create.fields.returnState.label"
-                  )}
+                <span className="text-xs text-muted-foreground">
+                  {t("admin.accounts.openAiAccounts.create.callbackInputHint")}
                 </span>
-                <Input
-                  value={state}
-                  onValueChange={onStateChange}
-                  placeholder={state}
-                />
               </div>
             </div>
           </div>

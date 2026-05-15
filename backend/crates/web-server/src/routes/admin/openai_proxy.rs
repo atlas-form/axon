@@ -8,7 +8,7 @@ use toolcraft_jwt::VerifyJwt;
 
 use crate::handlers::openai_proxy::{
     create_authorize_url, delete_account, exchange_code, list_accounts, refresh_account,
-    update_account,
+    test_account, update_account,
 };
 
 pub fn openai_proxy_admin_routes() -> Router {
@@ -19,5 +19,6 @@ pub fn openai_proxy_admin_routes() -> Router {
         .route("/accounts/{id}", patch(update_account))
         .route("/accounts/{id}", delete(delete_account))
         .route("/accounts/{id}/refresh", post(refresh_account))
+        .route("/accounts/{id}/test", post(test_account))
         .route_layer(from_fn(auth::<VerifyJwt>))
 }
