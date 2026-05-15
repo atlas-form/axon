@@ -47,6 +47,12 @@ request_timeout_seconds = 600
 }
 ```
 
+说明：
+
+- `sessionId`、`state`、PKCE `code_verifier` 只保存在服务端内存中。
+- 授权 session 10 分钟过期；成功 exchange 后立即清理。
+- 服务端重启后未完成的授权链接会失效，需要重新生成。
+
 ### 2. OAuth code 换账号
 
 - 方法：`POST`

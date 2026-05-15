@@ -1,4 +1,8 @@
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use db_core::{
@@ -6,12 +10,9 @@ use db_core::{
     error::{BIZ_INTERNAL_ERROR, BizError, BizResult},
 };
 use rand::RngCore;
-use repo::table::{
-    openai_accounts::{
-        OpenAiAccount, OpenAiAccountService, OpenAiAccountStatus as RepoAccountStatus,
-        OpenAiAccountType, UpdateOpenAiAccount, UpdateOpenAiAccountToken, UpsertOpenAiAccount,
-    },
-    openai_oauth_sessions::{CreateOpenAiOauthSession, OpenAiOauthSessionService},
+use repo::table::openai_accounts::{
+    OpenAiAccount, OpenAiAccountService, OpenAiAccountStatus as RepoAccountStatus,
+    OpenAiAccountType, UpdateOpenAiAccount, UpdateOpenAiAccountToken, UpsertOpenAiAccount,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -31,7 +32,9 @@ const DEFAULT_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const DEFAULT_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 const DEFAULT_SCOPES: &str = "openid profile email offline_access";
 const REFRESH_SCOPES: &str = "openid profile email";
-const OAUTH_SESSION_TTL_MINUTES: i64 = 30;
+const OAUTH_SESSION_TTL_MINUTES: i64 = 10;
+
+static OAUTH_SESSIONS: OnceLock<Mutex<HashMap<String, OpenAiOauthSession>>> = OnceLock::new();
 
 #[derive(Debug, Clone)]
 pub struct OpenAiOAuthConfig {
@@ -53,9 +56,7 @@ impl Default for OpenAiOAuthConfig {
 }
 
 pub struct OpenAiProxyApi {
-    db: DbContext,
     account_svc: OpenAiAccountService,
-    session_svc: OpenAiOauthSessionService,
     http: reqwest::Client,
     oauth: OpenAiOAuthConfig,
 }
@@ -68,8 +69,6 @@ impl OpenAiProxyApi {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             account_svc: OpenAiAccountService::new(db.clone()),
-            session_svc: OpenAiOauthSessionService::new(db.clone()),
-            db,
             http,
             oauth,
         }
@@ -79,9 +78,9 @@ impl OpenAiProxyApi {
         &self,
         req: CreateOpenAiAuthorizeUrlRequest,
     ) -> BizResult<OpenAiAuthorizeUrlResponse> {
-        let created_by = parse_uuid(&req.created_by)?;
+        parse_uuid(&req.created_by)?;
         let now = OffsetDateTime::now_utc();
-        self.session_svc.delete_expired(now).await?;
+        prune_expired_oauth_sessions(now)?;
 
         let state = random_hex(32);
         let session_id = random_hex(16);
@@ -92,17 +91,14 @@ impl OpenAiProxyApi {
             .filter(|uri| !uri.trim().is_empty())
             .unwrap_or_else(|| self.oauth.redirect_uri.clone());
 
-        self.session_svc
-            .create(CreateOpenAiOauthSession {
-                session_id: session_id.clone(),
-                state: state.clone(),
-                code_verifier,
-                client_id: self.oauth.client_id.clone(),
-                redirect_uri: redirect_uri.clone(),
-                created_by,
-                expires_at: now + TimeDuration::minutes(OAUTH_SESSION_TTL_MINUTES),
-            })
-            .await?;
+        insert_oauth_session(OpenAiOauthSession {
+            session_id: session_id.clone(),
+            state: state.clone(),
+            code_verifier: code_verifier.clone(),
+            client_id: self.oauth.client_id.clone(),
+            redirect_uri: redirect_uri.clone(),
+            expires_at: now + TimeDuration::minutes(OAUTH_SESSION_TTL_MINUTES),
+        })?;
 
         Ok(OpenAiAuthorizeUrlResponse {
             session_id,
@@ -123,15 +119,8 @@ impl OpenAiProxyApi {
     ) -> BizResult<OpenAiAccountResponse> {
         let current_user_id = parse_uuid(&req.current_user_id)?;
         let now = OffsetDateTime::now_utc();
-        let session = self
-            .session_svc
-            .get_by_session_id(&req.session_id)
-            .await?
-            .ok_or_else(|| biz("oauth session not found or expired"))?;
+        let session = take_oauth_session(&req.session_id, now)?;
 
-        if session.consumed_at.is_some() || session.expires_at <= now {
-            return Err(biz("oauth session not found or expired"));
-        }
         if !constant_time_eq(req.state.as_bytes(), session.state.as_bytes()) {
             return Err(biz("invalid oauth state"));
         }
@@ -152,12 +141,8 @@ impl OpenAiProxyApi {
             .or_else(|| token_info.chatgpt_account_id.clone())
             .unwrap_or_else(|| "OpenAI OAuth Account".to_owned());
 
-        let tx = self.db.begin().await?;
-        let result: BizResult<OpenAiAccount> = async {
-            let session_svc = OpenAiOauthSessionService::new(tx.clone());
-            let account_svc = OpenAiAccountService::new(tx.clone());
-
-            let account = account_svc
+        Ok(map_account(
+            self.account_svc
                 .upsert_by_chatgpt_account_id(UpsertOpenAiAccount {
                     name,
                     status: RepoAccountStatus::Enabled,
@@ -178,14 +163,8 @@ impl OpenAiProxyApi {
                     created_by: current_user_id,
                     updated_by: Some(current_user_id),
                 })
-                .await?;
-
-            session_svc.consume(session.id, now).await?;
-            Ok(account)
-        }
-        .await;
-
-        Ok(map_account(commit_or_rollback(tx, result).await?))
+                .await?,
+        ))
     }
 
     pub async fn list_accounts(&self) -> BizResult<Vec<OpenAiAccountResponse>> {
@@ -406,6 +385,49 @@ struct TokenInfo {
     plan_type: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct OpenAiOauthSession {
+    session_id: String,
+    state: String,
+    code_verifier: String,
+    client_id: String,
+    redirect_uri: String,
+    expires_at: OffsetDateTime,
+}
+
+fn oauth_sessions() -> &'static Mutex<HashMap<String, OpenAiOauthSession>> {
+    OAUTH_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn insert_oauth_session(session: OpenAiOauthSession) -> BizResult<()> {
+    let mut sessions = oauth_sessions()
+        .lock()
+        .map_err(|_| biz("oauth session store unavailable"))?;
+    sessions.insert(session.session_id.clone(), session);
+    Ok(())
+}
+
+fn take_oauth_session(session_id: &str, now: OffsetDateTime) -> BizResult<OpenAiOauthSession> {
+    let mut sessions = oauth_sessions()
+        .lock()
+        .map_err(|_| biz("oauth session store unavailable"))?;
+    let Some(session) = sessions.remove(session_id) else {
+        return Err(biz("oauth session not found or expired"));
+    };
+    if session.expires_at <= now {
+        return Err(biz("oauth session not found or expired"));
+    }
+    Ok(session)
+}
+
+fn prune_expired_oauth_sessions(now: OffsetDateTime) -> BizResult<()> {
+    let mut sessions = oauth_sessions()
+        .lock()
+        .map_err(|_| biz("oauth session store unavailable"))?;
+    sessions.retain(|_, session| session.expires_at > now);
+    Ok(())
+}
+
 fn token_info_from_response(token: TokenResponse, _client_id: &str) -> TokenInfo {
     let id_claims = token
         .id_token
@@ -535,19 +557,6 @@ fn map_account(account: OpenAiAccount) -> OpenAiAccountResponse {
         request_count: account.request_count,
         created_at: account.created_at,
         updated_at: account.updated_at,
-    }
-}
-
-async fn commit_or_rollback<T>(tx: DbContext, result: BizResult<T>) -> BizResult<T> {
-    match result {
-        Ok(value) => {
-            tx.commit().await?;
-            Ok(value)
-        }
-        Err(err) => {
-            tx.rollback().await?;
-            Err(err)
-        }
     }
 }
 
